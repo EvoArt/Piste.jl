@@ -574,11 +574,30 @@ end
 
 @inline Base.:^(x::TapedReal, n::Integer) =
     n == 2 ? record!(tape(x), OP_SQ, x.idx, Int32(0), x.v * x.v, 0.0) :
-             record!(tape(x), OP_MULC, x.idx, Int32(0), x.v^n, n * x.v^(n - 1))
+             record!(tape(x), OP_MULC, x.idx, Int32(0), x.v^n, n == 0 ? 0.0 : n * x.v^(n - 1))
+# The derivative is known when the power is recorded, so a power with one
+# constant side is a single OP_MULC, and two tracked sides fit an OP_FMA.
+@inline function Base.:^(x::TapedReal, y::Real)
+    yv = Float64(y)
+    return record!(tape(x), OP_MULC, x.idx, Int32(0), x.v^yv, _pow_dx(x.v, yv))
+end
+@inline function Base.:^(x::Real, y::TapedReal)
+    xv = Float64(x)
+    v = xv^y.v
+    return record!(tape(y), OP_MULC, y.idx, Int32(0), v, _pow_dy(xv, y.v, v))
+end
+@inline function Base.:^(x::TapedReal, y::TapedReal)
+    _isdetached(y) && return x^y.v
+    _isdetached(x) && return x.v^y
+    v = x.v^y.v
+    return record!(tape(x), OP_FMA, x.idx, y.idx, v, _pow_dx(x.v, y.v), _pow_dy(x.v, y.v, v))
+end
+@inline Base.:^(::Irrational{:ℯ}, y::TapedReal) = exp(y)
+@inline Base.:^(x::TapedReal, y::Rational) = x^float(y)
 @inline Base.literal_pow(::typeof(^), x::TapedReal, ::Val{2}) =
     record!(tape(x), OP_SQ, x.idx, Int32(0), x.v * x.v, 0.0)
 @inline Base.literal_pow(::typeof(^), x::TapedReal, ::Val{p}) where {p} =
-    record!(tape(x), OP_MULC, x.idx, Int32(0), x.v^p, p * x.v^(p - 1))
+    record!(tape(x), OP_MULC, x.idx, Int32(0), x.v^p, p == 0 ? 0.0 : p * x.v^(p - 1))
 
 # -----------------------------------------------------------------------------
 # Statement-level rules.
@@ -966,6 +985,8 @@ Base.convert(::Type{TapedReal}, x::TapedReal) = x
 # it produces a detached value; `_attach` puts it on a live tape the moment it
 # meets one.
 TapedReal(x::Real) = TapedReal(_DETACHED, Int32(0), Float64(x))
+# Already tracked: hand it back with its tape, or its gradient would be lost.
+TapedReal(x::TapedReal) = x
 
 Base.float(x::TapedReal) = x
 

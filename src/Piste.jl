@@ -108,6 +108,11 @@ struct Dual{N,T<:Real} <: Real
 end
 
 @inline Dual{N,T}(x::Real) where {N,T} = Dual{N,T}(T(x), _zerotup(Val(N), T))
+# `T(x)` where `x` is already a Dual, as generic code writes after a
+# `promote_type`. Without these it went to the method above and tried to turn
+# the Dual into a Float64. The partials have to come along.
+@inline Dual{N,T}(x::Dual{N,T}) where {N,T<:AbstractFloat} = x
+@inline Dual{N,T}(x::Dual{N,S}) where {N,T<:AbstractFloat,S} = Dual{N,T}(T(x.v), map(T, x.p))
 @inline value(x::Dual) = x.v
 @inline value(x::Real) = x
 @inline partials(x::Dual) = x.p
@@ -306,10 +311,40 @@ end
     n == 0 && return one(Dual{N,T})
     return _chain(x, x.v^n, T(n) * x.v^(n - 1))
 end
-@inline function Base.:^(x::Dual{N,T}, y::T) where {N,T}
-    fv = x.v^y
-    return _chain(x, fv, y * x.v^(y - one(T)))
+
+# Partials of x^y. Each guard is a place where the textbook formula gives NaN
+# for a derivative that is zero: y * x^(y-1) at x = y = 0, and x^y * log(x) at
+# x = 0 with y > 0. A negative base has a value at whole-number y but no
+# derivative in y, so that one really is NaN.
+@inline _pow_dx(x::T, y::T) where {T} = iszero(y) ? zero(T) : y * x^(y - one(T))
+@inline function _pow_dy(x::T, y::T, v::T) where {T}
+    iszero(x) && y > 0 && return zero(T)
+    return x < 0 ? T(NaN) : v * log(x)
 end
+
+@inline function Base.:^(x::Dual{N,T}, y::Real) where {N,T}
+    yv = T(y)
+    return _chain(x, x.v^yv, _pow_dx(x.v, yv))
+end
+@inline function Base.:^(x::Real, y::Dual{N,T}) where {N,T}
+    xv = T(x)
+    v = xv^y.v
+    return _chain(y, v, _pow_dy(xv, y.v, v))
+end
+@inline function Base.:^(x::Dual{N,T}, y::Dual{N,T}) where {N,T}
+    v = x.v^y.v
+    dx, dy = _pow_dx(x.v, y.v), _pow_dy(x.v, y.v, v)
+    x.v > 0 && return Dual{N,T}(v, _pmuladd(x.p, dx, dy, y.p))
+    # At x <= 0 either slope can be NaN or Inf, which must not reach a direction
+    # that does not move that argument (0 * NaN is NaN).
+    scale(p, d) = iszero(p) ? zero(T) : p * d
+    return Dual{N,T}(v, map((a, b) -> scale(a, dx) + scale(b, dy), x.p, y.p))
+end
+# Base has its own methods for `ℯ` and for rational powers, which are ambiguous
+# with the ones above.
+@inline Base.:^(::Irrational{:ℯ}, y::Dual) = exp(y)
+@inline Base.:^(x::Dual, y::Rational) = x^float(y)
+
 # Literal integer powers. `x^2` in user code is lowered to
 # `literal_pow(^, x, Val(2))`, so this — not the `^(::Dual, ::Integer)` method
 # above — is what a squaring in a hot loop actually calls.

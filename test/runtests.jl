@@ -203,6 +203,54 @@ end
         end
     end
 
+    @testset "powers, in both modes" begin
+        # Only Dual^Integer and Dual^T used to exist; the rest promoted and then
+        # failed with "^ not defined". `(n / K)^q` with q a parameter needs them.
+        fs = [v -> 1.7^v[1], v -> 3^v[1], v -> ℯ^v[1], v -> (2 // 3)^v[1],
+              v -> v[1]^2.5, v -> v[1]^(3 // 2), v -> v[1]^1.5f0, v -> v[1]^-1.2,
+              v -> v[1]^v[2], v -> v[1]^v[1], v -> (v[1] / 3)^v[2] * v[2]^0.3,
+              v -> v[1]^one(v[1]), v -> zero(v[1])^v[2], v -> 0.0^v[1]]
+        x = [1.3, 0.6]
+        for f in fs
+            gf, gr = zeros(2), zeros(2)
+            @test value_and_gradient!(gf, f, x, Val(2))[1] ≈ f(x)
+            @test rev_value_and_gradient!(gr, f, x)[1] ≈ f(x)
+            ref = [_fd(h -> f([h, x[2]]), x[1]), _fd(h -> f([x[1], h]), x[2])]
+            @test gf ≈ ref atol=1e-5
+            @test gr ≈ ref atol=1e-5
+        end
+        # x^0 at zero, zero to a tracked power, and a negative base
+        edge(f, x) = (a = zeros(length(x)); b = zero(a);
+                      gradient!(a, f, x, Val(2)); rev_gradient!(b, f, x); (a, b))
+        for n in (0, 0.0)
+            @test edge(v -> v[1]^n + v[2], [0.0, 1.0]) == ([0.0, 1.0], [0.0, 1.0])
+        end
+        @test edge(v -> v[1]^v[2], [0.0, 2.0]) == ([0.0, 0.0], [0.0, 0.0])
+        for g in edge(v -> v[1]^(one(v[1]) + 1) + v[2], [-1.5, 1.0])
+            @test g ≈ [-3.0, 1.0]
+        end
+        # a whole-number power of a negative base has no derivative in the power
+        for g in edge(v -> v[1]^v[2], [-1.5, 2.0])
+            @test g[1] ≈ -3.0
+            @test isnan(g[2])
+        end
+    end
+
+    @testset "converting a Dual / TapedReal to its own type keeps the derivative" begin
+        f = function (v)
+            T = promote_type(typeof(v[1]), Float64)
+            a = T(v[1])
+            a * a + T(3)
+        end
+        g = zeros(1)
+        gradient!(g, f, [0.7], Val(1)); @test g ≈ [1.4]
+        rev_gradient!(g, f, [0.7]);     @test g ≈ [1.4]
+        d = Dual{2,Float32}(0.5f0, (1.0f0, 2.0f0))
+        @test Dual{2,Float64}(d) === Dual{2,Float64}(0.5, (1.0, 2.0))
+        # dropping the derivative on the floor still has to be an error
+        @test_throws MethodError Float64(Dual{1,Float64}(0.5, (1.0,)))
+    end
+
     @testset "Float32 stays Float32" begin
         f = x -> sum(abs2, x) + exp(x[1])
         x32 = Float32[0.7, 1.3, -0.4]

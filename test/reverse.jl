@@ -520,7 +520,10 @@ end
         f = v -> fn(v[1]) * 1.5
         g = zeros(1); v, _ = rev_value_and_gradient!(g, f, [x0])
         @test v ≈ f([x0]) rtol=1e-14
-        @test g[1] ≈ ForwardDiff.gradient(f, [x0])[1] rtol=1e-9 atol=1e-300
+        # logistic's derivative is s * (1 - s), so it is only as good as the
+        # rounding of 1 - s: zero at x = 40, where the true value is 4e-18.
+        atol = fn === LEF.logistic ? 1e-15 : 1e-300
+        @test g[1] ≈ ForwardDiff.gradient(f, [x0])[1] rtol=1e-9 atol=atol
     end
     # Each is ONE node on top of its input.
     ws = ReverseWorkspace(1)
