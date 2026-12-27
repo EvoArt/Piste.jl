@@ -123,7 +123,7 @@ Measured with Julia 1.12.7 on one Julia thread and 1 BLAS thread of an exclusive
 Pass a literal `Val(N)` rather than `pickchunk(K)`: the trimmer needs the width
 statically known, which is why it is a type parameter.
 
-Every established AD package fails under `--trim`, because each builds its
+Every established AD package except Enzyme fails under `--trim`, because each builds its
 derivative at runtime in some form the trimmer cannot see -- a config, a thunk,
 an interpreter. Piste has no tag, no config, and a chunk width fixed as a type
 parameter, so the derivative is ordinary compiled Julia.
